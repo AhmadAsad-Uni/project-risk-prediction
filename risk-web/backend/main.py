@@ -390,7 +390,7 @@ def read_results(root, explicit=None):
                     # Prefer first matching source by location priority. Retain provenance.
                     if any(t['title'] == title for t in tables):
                         continue
-                    df = df.replace([np.inf, -np.inf], np.nan)
+                    # to_json encodes non-finite values as null.
                     rows = json.loads(df.to_json(orient='values', date_format='iso'))
                     tables.append({'title': title, 'columns': [str(c) for c in df.columns], 'rows': rows, 'source': origin, 'notes': notes})
             except Exception as e:
