@@ -319,6 +319,28 @@ def result_kind(name):
         return 'Final test results'
     return None
 
+def tidy_sheet(df, title):
+    """Extract formatted workbook tables while preserving their notes."""
+    signatures = {'Cross-validation results': ('Model', 'Baseline acc.'), 'Feature importance': ('Rank', 'Feature')}
+    signature = signatures.get(title)
+    if not signature or not any(str(c).startswith('Unnamed:') for c in df.columns):
+        return df, []
+    for i, cells in enumerate(df.itertuples(index=False, name=None)):
+        if tuple(cells[:2]) != signature:
+            continue
+        headers = list(cells)
+        if any(not isinstance(c, str) or not c.strip() for c in headers) or len(set(headers)) != len(headers):
+            break
+        body = df.iloc[i + 1:].reset_index(drop=True)
+        end = next((j for j, blank in enumerate(body.isna().all(axis=1)) if blank), len(body))
+        extra = pd.concat([df.iloc[:i], body.iloc[end:]])
+        if end == 0 or any(r.notna().sum() > 1 for _, r in extra.iterrows()):
+            break
+        notes = [str(v) for _, r in extra.iterrows() for v in r.dropna().tolist()]
+        clean = body.iloc[:end].copy()
+        clean.columns = headers
+        return clean, notes
+    return df, []
 
 def read_results(root, explicit=None):
     """Find existing final exports in the known project locations, without inventing metrics."""
@@ -345,7 +367,10 @@ def read_results(root, explicit=None):
                     kind = result_kind(path.stem)
                     if not kind:
                         continue
-                    frames = [(kind, pd.read_csv(path), source)]
+                    df = pd.read_csv(path)
+                    if kind == 'Feature importance' and list(df.columns) == ['Unnamed: 0', 'Decrease in macro F1']:
+                        df = df.rename(columns={'Unnamed: 0': 'Feature'})
+                    frames = [(kind, df, source)]
                 else:
                     with pd.ExcelFile(path, engine='openpyxl') as book:
                         frames = []
@@ -361,12 +386,13 @@ def read_results(root, explicit=None):
                         continue
                     if df.empty:
                         continue
+                    df, notes = tidy_sheet(df, title) if path.suffix.lower() == '.xlsx' else (df, [])
                     # Prefer first matching source by location priority. Retain provenance.
                     if any(t['title'] == title for t in tables):
                         continue
                     df = df.replace([np.inf, -np.inf], np.nan)
                     rows = json.loads(df.to_json(orient='values', date_format='iso'))
-                    tables.append({'title': title, 'columns': [str(c) for c in df.columns], 'rows': rows, 'source': origin})
+                    tables.append({'title': title, 'columns': [str(c) for c in df.columns], 'rows': rows, 'source': origin, 'notes': notes})
             except Exception as e:
                 warnings.append(f'{source}: {type(e).__name__}: {e}')
     return {'tables': tables, 'discovered': discovered, 'warnings': warnings}
@@ -391,7 +417,12 @@ def predict(request: PredictionRequest):
 
 if DIST.exists():
     app.mount('/assets', StaticFiles(directory=DIST / 'assets'), name='assets')
+    @app.api_route('/favicon.svg', methods=['GET', 'HEAD'])
+    @app.api_route('/favicon.ico', methods=['GET', 'HEAD'])
+    def favicon():
+        return FileResponse(DIST / 'favicon.svg', media_type='image/svg+xml')
 
+    @app.head('/')
     @app.get('/')
     @app.get('/assess')
     @app.get('/methodology')
